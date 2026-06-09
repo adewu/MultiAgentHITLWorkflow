@@ -45,6 +45,12 @@ class ProjectCreate(BaseModel):
     workspace_path: str = ""
 
 
+class ProjectUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    workspace_path: Optional[str] = None
+
+
 class TaskSubmission(BaseModel):
     project_id: str
     title: str
@@ -88,6 +94,19 @@ async def get_project(project_id: str):
         return {"error": "Project not found"}
     tasks = store.list_tasks(project_id)
     return {"project": project, "tasks": tasks}
+
+
+@app.patch("/api/projects/{project_id}")
+async def update_project(project_id: str, body: ProjectUpdate):
+    project = store.get_project(project_id)
+    if not project:
+        return {"error": "Project not found"}
+    updates = body.model_dump(exclude_none=True)
+    if updates:
+        store.update_project(project_id, **updates)
+    updated = store.get_project(project_id)
+    await _broadcast({"type": "project_updated", "project": updated})
+    return updated
 
 
 # --- REST API: Tasks ---
@@ -516,6 +535,11 @@ _FULL_UI_HTML = """<!DOCTYPE html>
         <h2>新建项目</h2>
         <div class="form-group"><label>项目名称</label><input id="proj-name" placeholder="例如：健身计时器"></div>
         <div class="form-group"><label>项目描述</label><textarea id="proj-desc" placeholder="描述项目目标..."></textarea></div>
+        <div class="form-group">
+            <label>Workspace Path <span style="color:var(--text-dim);font-weight:400">(可选，Agent 读写文件的目录)</span></label>
+            <input id="proj-workspace" placeholder="例如：/Users/you/projects/gym-timer">
+            <div style="font-size:11px;color:var(--text-dim);margin-top:4px">填写后 Agent 可使用 read_file / write_file 等工具直接操作该目录</div>
+        </div>
         <div class="btn-group">
             <button class="btn btn-primary" onclick="createProject()">创建</button>
             <button class="btn" style="background:var(--border);color:var(--text)" onclick="hideModal('modal-create-project')">取消</button>
@@ -549,8 +573,10 @@ function handleMessage(msg) {
             renderSidebar();
             break;
         case 'project_created':
+        case 'project_updated':
             projects[msg.project.id] = msg.project;
             renderSidebar();
+            if (currentProjectId === msg.project.id) renderProjectView(msg.project.id);
             break;
         case 'task_created':
             fetchProjectTasks(msg.project_id);
@@ -584,17 +610,28 @@ function handleMessage(msg) {
 
 // --- API ---
 async function createProject() {
-    const name = document.getElementById('proj-name').value;
-    const desc = document.getElementById('proj-desc').value;
+    const name = document.getElementById('proj-name').value.trim();
+    const desc = document.getElementById('proj-desc').value.trim();
+    const workspace = document.getElementById('proj-workspace').value.trim();
     if (!name) { alert('请填写项目名称'); return; }
-    const res = await fetch('/api/projects', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name, description:desc})});
+    const res = await fetch('/api/projects', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name, description:desc, workspace_path:workspace})});
     const proj = await res.json();
     projects[proj.id] = proj;
     hideModal('modal-create-project');
     document.getElementById('proj-name').value = '';
     document.getElementById('proj-desc').value = '';
+    document.getElementById('proj-workspace').value = '';
     selectProject(proj.id);
     renderSidebar();
+}
+
+async function updateWorkspace(projectId) {
+    const workspace = document.getElementById('proj-workspace-edit')?.value.trim() || '';
+    const res = await fetch(`/api/projects/${projectId}`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({workspace_path:workspace})});
+    const proj = await res.json();
+    if (proj.error) { alert(proj.error); return; }
+    projects[projectId] = proj;
+    renderProjectView(projectId);
 }
 
 async function submitTask() {
@@ -622,8 +659,8 @@ async function fetchProjectTasks(projectId) {
     const res = await fetch(`/api/projects/${projectId}`);
     const data = await res.json();
     if (data.project) {
-        projects[projectId] = data.project;
-        data.tasks.forEach(t => { tasks[t.task.id] = t; });
+        projects[projectId] = {...data.project, _tasks: data.tasks};
+        data.tasks.forEach(t => { tasks[t.id] = t; });
         if (currentProjectId === projectId) renderProjectView(projectId);
     }
     renderSidebar();
@@ -642,13 +679,12 @@ function renderSidebar() {
     const entries = Object.values(projects).sort((a,b) => (b.created_at||'').localeCompare(a.created_at||''));
     if (entries.length === 0) { list.innerHTML = '<div style="color:var(--text-dim);font-size:12px;padding:12px">暂无项目</div>'; return; }
     list.innerHTML = entries.map(p => {
-        const taskIds = p.task_ids || [];
-        const taskList = taskIds.map(tid => tasks[tid]).filter(Boolean);
-        const active = taskList.filter(t => t.status === 'waiting_review' || t.status === 'running').length;
+        const count = p.task_count ?? (p._tasks?.length) ?? (p.task_ids?.length) ?? 0;
+        const active = p.active_count ?? 0;
         const isActive = currentProjectId === p.id;
         return `<div class="project-item ${isActive?'active':''}" onclick="selectProject('${p.id}')">
             <div class="name">${escapeHtml(p.name)}</div>
-            <div class="info">${taskIds.length} 任务${active > 0 ? ' · <span style=\"color:var(--yellow)\">'+active+' 进行中</span>' : ''}</div>
+            <div class="info">${count} 任务${active > 0 ? ' · <span style=\"color:var(--yellow)\">'+active+' 进行中</span>' : ''}</div>
         </div>`;
     }).join('');
 }
@@ -665,12 +701,26 @@ function renderProjectView(projectId) {
     const main = document.getElementById('main-content');
     const p = projects[projectId];
     if (!p) return;
-    const taskIds = p.task_ids || [];
-    const taskList = taskIds.map(tid => tasks[tid]).filter(Boolean).sort((a,b) => (b.created_at||'').localeCompare(a.created_at||''));
+    const taskList = (p._tasks || Object.values(tasks).filter(t => t.project_id === projectId))
+        .sort((a,b) => (b.created_at||'').localeCompare(a.created_at||''));
 
-    let html = `<div style="display:flex;align-items:center;gap:12px;margin-bottom:20px">
+    const ws = p.workspace_path || '';
+    const wsStatus = ws
+        ? `<span style="color:var(--green)">● 已配置</span> <code style="font-size:11px;background:var(--bg);padding:2px 6px;border-radius:4px">${escapeHtml(ws)}</code>`
+        : `<span style="color:var(--yellow)">● 未配置</span> <span style="font-size:11px">Agent 将无法读写项目文件</span>`;
+
+    let html = `<div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
         <div class="section-title" style="margin:0">${escapeHtml(p.name)}</div>
         <span style="font-size:12px;color:var(--text-dim)">${escapeHtml(p.description||'')}</span>
+    </div>`;
+
+    html += `<div class="card" style="margin-bottom:16px">
+        <h3>工作目录 (Workspace Path)</h3>
+        <div style="font-size:12px;margin:8px 0">${wsStatus}</div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+            <input id="proj-workspace-edit" value="${escapeHtml(ws)}" placeholder="/path/to/your/project" style="flex:1">
+            <button class="btn btn-sm btn-primary" onclick="updateWorkspace('${projectId}')">保存</button>
+        </div>
     </div>`;
 
     // New task form
