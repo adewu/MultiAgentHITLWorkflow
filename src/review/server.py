@@ -163,8 +163,12 @@ async def get_task(task_id: str):
     if not task:
         return {"error": "Task not found"}
     logs = store.get_task_logs(task_id)
+    normalized_logs = [
+        {**log, "time": log.get("timestamp"), "type": log.get("event_type")}
+        for log in logs
+    ]
     runtime_logs = _execution_logs.get(task_id, [])
-    all_logs = logs + runtime_logs
+    all_logs = normalized_logs + runtime_logs
     return {
         "task": task,
         "logs": all_logs,
@@ -375,7 +379,8 @@ async def _wait_for_decision(task_id: str) -> ReviewDecision:
 
 
 async def _log(task_id: str, event_type: str, message: str):
-    entry = {"type": event_type, "message": message, "time": datetime.now().isoformat()}
+    timestamp = datetime.now().isoformat()
+    entry = {"type": event_type, "message": message, "time": timestamp, "timestamp": timestamp}
     _execution_logs.setdefault(task_id, []).append(entry)
     store.add_task_log(task_id, event_type, message)
     await _broadcast({"type": "log", "task_id": task_id, "log": entry})
@@ -839,8 +844,10 @@ function renderTaskDetail(taskId) {
     if (logs.length > 0) {
         html += `<div class="card"><h3>执行日志</h3><div style="margin-top:8px">`;
         for (const log of logs.slice(-20)) {
-            const time = log.time ? new Date(log.time).toLocaleTimeString() : '';
-            html += `<div class="log-entry"><span class="time">${time}</span><span class="type">${log.type}</span><span>${escapeHtml(log.message)}</span></div>`;
+            const timestamp = log.time || log.timestamp || '';
+            const time = timestamp ? new Date(timestamp).toLocaleTimeString() : '';
+            const type = log.type || log.event_type || '';
+            html += `<div class="log-entry"><span class="time">${time}</span><span class="type">${escapeHtml(type)}</span><span>${escapeHtml(log.message)}</span></div>`;
         }
         html += '</div></div>';
     }
