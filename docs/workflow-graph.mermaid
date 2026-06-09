@@ -1,0 +1,44 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	product_analyze(product_analyze)
+	review_assignment(review_assignment<hr/><small><em>__interrupt = before</em></small>)
+	product_retry(product_retry)
+	plan_generation(plan_generation)
+	review_plan(review_plan<hr/><small><em>__interrupt = before</em></small>)
+	plan_retry(plan_retry)
+	code_execution(code_execution)
+	quality_gate(quality_gate)
+	review_output(review_output<hr/><small><em>__interrupt = before</em></small>)
+	code_retry(code_retry)
+	deliver(deliver)
+	escalate(escalate)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> product_analyze;
+	code_execution --> quality_gate;
+	code_retry --> code_execution;
+	plan_generation --> review_plan;
+	plan_retry --> plan_generation;
+	product_analyze --> review_assignment;
+	product_retry --> product_analyze;
+	quality_gate -.-> deliver;
+	quality_gate -.-> review_output;
+	review_assignment -.-> escalate;
+	review_assignment -.-> plan_generation;
+	review_assignment -.-> product_retry;
+	review_output -.-> code_retry;
+	review_output -.-> deliver;
+	review_output -.-> escalate;
+	review_plan -.-> code_execution;
+	review_plan -.-> escalate;
+	review_plan -.-> plan_retry;
+	deliver --> __end__;
+	escalate --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+

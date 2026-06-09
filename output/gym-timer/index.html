@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>健身组间休息计时器</title>
+    <style>
+        /* ============================================
+           Reset & Base
+           ============================================ */
+        *, *::before, *::after {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+                         "Helvetica Neue", Arial, sans-serif;
+            background-color: #121212;
+            color: #e0e0e0;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 16px;
+        }
+
+        /* ============================================
+           Timer Card
+           ============================================ */
+        .timer-card {
+            background-color: #1e1e1e;
+            border-radius: 24px;
+            padding: 40px 32px 32px;
+            width: 100%;
+            max-width: 520px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 32px;
+            user-select: none;
+        }
+
+        /* ============================================
+           Preset Buttons
+           ============================================ */
+        .preset-group {
+            display: flex;
+            gap: 12px;
+            width: 100%;
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+
+        .preset-btn {
+            flex: 1;
+            min-width: 64px;
+            max-width: 100px;
+            padding: 10px 0;
+            border: 2px solid #333;
+            border-radius: 12px;
+            background: transparent;
+            color: #aaa;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            outline: none;
+        }
+
+        .preset-btn:hover {
+            border-color: #555;
+            color: #ccc;
+        }
+
+        .preset-btn:active {
+            transform: scale(0.96);
+        }
+
+        .preset-btn.active {
+            border-color: #4a9eff;
+            background-color: rgba(74, 158, 255, 0.15);
+            color: #4a9eff;
+            box-shadow: 0 0 12px rgba(74, 158, 255, 0.25);
+        }
+
+        /* ============================================
+           Timer Display
+           ============================================ */
+        .timer-display {
+            font-size: 6rem;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: 4px;
+            line-height: 1;
+            color: #ffffff;
+            transition: color 0.15s ease;
+            padding: 8px 0;
+            border-radius: 16px;
+            width: 100%;
+            text-align: center;
+        }
+
+        /* Flash animation for timer end */
+        .timer-display.flash-red {
+            animation: flashPulse 0.6s ease-in-out 3;
+        }
+
+        @keyframes flashPulse {
+            0%, 100% {
+                background-color: transparent;
+                color: #ffffff;
+            }
+            50% {
+                background-color: rgba(255, 50, 50, 0.35);
+                color: #ff4444;
+            }
+        }
+
+        /* ============================================
+           Control Buttons
+           ============================================ */
+        .control-group {
+            display: flex;
+            gap: 16px;
+            width: 100%;
+            justify-content: center;
+        }
+
+        .control-btn {
+            padding: 14px 40px;
+            border: none;
+            border-radius: 14px;
+            font-size: 1.1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            outline: none;
+            min-width: 120px;
+        }
+
+        .control-btn:active {
+            transform: scale(0.96);
+        }
+
+        .control-btn.primary {
+            background-color: #4a9eff;
+            color: #fff;
+        }
+
+        .control-btn.primary:hover {
+            background-color: #3a8eef;
+        }
+
+        .control-btn.primary.running {
+            background-color: #f5a623;
+        }
+
+        .control-btn.primary.running:hover {
+            background-color: #e0961a;
+        }
+
+        .control-btn.secondary {
+            background-color: #333;
+            color: #ccc;
+        }
+
+        .control-btn.secondary:hover {
+            background-color: #444;
+            color: #fff;
+        }
+
+        /* ============================================
+           Responsive
+           ============================================ */
+        @media (max-width: 480px) {
+            .timer-card {
+                padding: 28px 20px 24px;
+                gap: 24px;
+            }
+
+            .timer-display {
+                font-size: 4.2rem;
+                letter-spacing: 2px;
+            }
+
+            .preset-btn {
+                min-width: 56px;
+                font-size: 0.9rem;
+                padding: 8px 0;
+            }
+
+            .control-btn {
+                padding: 12px 24px;
+                font-size: 1rem;
+                min-width: 100px;
+            }
+        }
+
+        @media (max-width: 360px) {
+            .timer-display {
+                font-size: 3.2rem;
+            }
+
+            .preset-group {
+                gap: 8px;
+            }
+
+            .preset-btn {
+                min-width: 48px;
+                font-size: 0.8rem;
+                padding: 6px 0;
+            }
+
+            .control-btn {
+                padding: 10px 16px;
+                font-size: 0.9rem;
+                min-width: 80px;
+            }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="timer-card" role="main" aria-label="健身组间休息计时器">
+        <!-- Preset Buttons -->
+        <div class="preset-group" role="group" aria-label="预设时长">
+            <button class="preset-btn" data-seconds="30">30s</button>
+            <button class="preset-btn active" data-seconds="60">60s</button>
+            <button class="preset-btn" data-seconds="90">90s</button>
+            <button class="preset-btn" data-seconds="120">120s</button>
+        </div>
+
+        <!-- Timer Display -->
+        <div class="timer-display" id="timerDisplay" aria-live="polite" aria-label="倒计时显示">
+            01:00
+        </div>
+
+        <!-- Control Buttons -->
+        <div class="control-group" role="group" aria-label="控制按钮">
+            <button class="control-btn primary" id="startPauseBtn">开始</button>
+            <button class="control-btn secondary" id="resetBtn">重置</button>
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            'use strict';
+
+            /* ============================================
+               State
+               ============================================ */
+            const state = {
+                selectedDuration: 60,   // seconds
+                remainingSeconds: 60,
+                isRunning: false,
+                timerId: null,
+                startTimestamp: null,
+                isFlashing: false,
+            };
+
+            /* ============================================
+               DOM References
+               ============================================ */
+            const displayEl = document.getElementById('timerDisplay');
+            const startPauseBtn = document.getElementById('startPauseBtn');
+            const resetBtn = document.getElementById('resetBtn');
+            const presetBtns = document.querySelectorAll('.preset-btn');
+
+            /* ============================================
+               Audio (Web Audio API – beep generator)
+               ============================================ */
+            let audioCtx = null;
+
+            /**
+             * Lazily initialise AudioContext on first user gesture.
+             * This respects browser autoplay policies.
+             */
+            function getAudioContext() {
+                if (!audioCtx) {
+                    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                }
+                return audioCtx;
+            }
+
+            /**
+             * Play a short beep tone using an OscillatorNode.
+             * @param {number} frequency - Hz (default 880)
+             * @param {number} duration   - seconds (default 0.3)
+             * @param {number} volume     - 0..1 (default 0.5)
+             * @returns {Promise<void>}
+             */
+            function playBeep(frequency, duration, volume) {
+                frequency = frequency || 880;
+                duration = duration || 0.3;
+                volume = volume || 0.5;
+
+                const ctx = getAudioContext();
+
+                return new Promise((resolve) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(frequency, ctx.currentTime);
+
+                    gain.gain.setValueAtTime(volume, ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+
+                    osc.start(ctx.currentTime);
+                    osc.stop(ctx.currentTime + duration);
+
+                    osc.onended = resolve;
+                });
+            }
+
+            /**
+             * Play the "timer finished" alarm: 3 beeps in quick succession.
+             */
+            async function playAlarm() {
+                const ctx = getAudioContext();
+                // Resume context if suspended (autoplay policy)
+                if (ctx.state === 'suspended') {
+                    await ctx.resume();
+                }
+
+                for (let i = 0; i < 3; i++) {
+                    await playBeep(880, 0.3, 0.5);
+                    // Wait 200ms between beeps (but not after the last one)
+                    if (i < 2) {
+                        await new Promise((r) => setTimeout(r, 200));
+                    }
+                }
+            }
+
+            /* ============================================
+               Display Formatting
+               ============================================ */
+            /**
+             * Format seconds into MM:SS string.
+             * @param {number} totalSeconds
+             * @returns {string}
+             */
+            function formatTime(totalSeconds) {
+                const mins = Math.floor(totalSeconds / 60);
+                const secs = totalSeconds % 60;
+                return String(mins).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+            }
+
+            /**
+             * Update the display element with the current remaining time.
+             */
+            function updateDisplay() {
+                displayEl.textContent = formatTime(state.remainingSeconds);
+            }
+
+            /* ============================================
+               Timer Logic
+               ============================================ */
+
+            /**
+             * Stop the running interval timer (if any) and clear state.
+             */
+            function stopTimer() {
+                if (state.timerId !== null) {
+                    clearInterval(state.timerId);
+                    state.timerId = null;
+                }
+                state.isRunning = false;
+                state.startTimestamp = null;
+                startPauseBtn.textContent = '开始';
+                startPauseBtn.classList.remove('running');
+            }
+
+            /**
+             * Start the countdown timer.
+             * Uses Date.now() for drift-resistant elapsed-time calculation.
+             */
+            function startTimer() {
+                // Guard: nothing to count down
+                if (state.remainingSeconds <= 0) {
+                    // Reset to selected duration first
+                    resetToSelected();
+                }
+
+                // Clear any previous timer
+                stopTimer();
+
+                state.isRunning = true;
+                state.startTimestamp = Date.now();
+                startPauseBtn.textContent = '暂停';
+                startPauseBtn.classList.add('running');
+
+                // Remove any lingering flash
+                clearFlash();
+
+                state.timerId = setInterval(() => {
+                    const elapsed = Math.floor((Date.now() - state.startTimestamp) / 1000);
+                    const remaining = state.selectedDuration - elapsed;
+
+                    if (remaining <= 0) {
+                        // Timer finished
+                        state.remainingSeconds = 0;
+                        updateDisplay();
+                        stopTimer();
+                        onTimerEnd();
+                        return;
+                    }
+
+                    state.remainingSeconds = remaining;
+                    updateDisplay();
+                }, 100); // check every 100ms for responsive display
+            }
+
+            /**
+             * Pause the running timer.
+             * Records the current remaining seconds so we can resume later.
+             */
+            function pauseTimer() {
+                if (!state.isRunning) return;
+
+                // Capture the exact remaining time before stopping
+                if (state.startTimestamp !== null) {
+                    const elapsed = Math.floor((Date.now() - state.startTimestamp) / 1000);
+                    state.remainingSeconds = Math.max(0, state.selectedDuration - elapsed);
+                }
+
+                stopTimer();
+                updateDisplay();
+            }
+
+            /**
+             * Toggle between start and pause.
+             */
+            function toggleStartPause() {
+                if (state.isRunning) {
+                    pauseTimer();
+                } else {
+                    // If timer has finished (remaining = 0), reset before starting
+                    if (state.remainingSeconds <= 0) {
+                        resetToSelected();
+                    }
+                    startTimer();
+                }
+            }
+
+            /**
+             * Reset the timer to the currently selected duration and stop.
+             */
+            function resetToSelected() {
+                stopTimer();
+                clearFlash();
+                state.remainingSeconds = state.selectedDuration;
+                updateDisplay();
+            }
+
+            /**
+             * Called when the countdown reaches zero.
+             */
+            function onTimerEnd() {
+                // Visual flash
+                triggerFlash();
+
+                // Play alarm sound (fire-and-forget)
+                playAlarm().catch(function (err) {
+                    console.warn('Audio playback failed:', err);
+                });
+            }
+
+            /* ============================================
+               Flash Animation
+               ============================================ */
+            function triggerFlash() {
+                state.isFlashing = true;
+                displayEl.classList.add('flash-red');
+
+                // Remove the class after the animation ends (3 pulses × 0.6s = 1.8s)
+                setTimeout(function () {
+                    displayEl.classList.remove('flash-red');
+                    state.isFlashing = false;
+                }, 1800);
+            }
+
+            function clearFlash() {
+                if (state.isFlashing) {
+                    displayEl.classList.remove('flash-red');
+                    state.isFlashing = false;
+                }
+            }
+
+            /* ============================================
+               Preset Selection
+               ============================================ */
+            function selectPreset(seconds, btnElement) {
+                // Guard: no change
+                if (state.selectedDuration === seconds && !state.isRunning) return;
+
+                // Stop any running timer
+                if (state.isRunning) {
+                    stopTimer();
+                }
+
+                // Clear flash
+                clearFlash();
+
+                // Update selected duration
+                state.selectedDuration = seconds;
+                state.remainingSeconds = seconds;
+
+                // Update UI
+                presetBtns.forEach(function (btn) {
+                    btn.classList.remove('active');
+                });
+                btnElement.classList.add('active');
+
+                updateDisplay();
+            }
+
+            /* ============================================
+               Event Binding
+               ============================================ */
+
+            // --- Preset buttons ---
+            presetBtns.forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    const seconds = parseInt(btn.getAttribute('data-seconds'), 10);
+                    if (!isNaN(seconds) && seconds > 0) {
+                        selectPreset(seconds, btn);
+                    }
+                });
+            });
+
+            // --- Start / Pause ---
+            startPauseBtn.addEventListener('click', toggleStartPause);
+
+            // --- Reset ---
+            resetBtn.addEventListener('click', resetToSelected);
+
+            /* ============================================
+               Keyboard Support
+               ============================================ */
+            document.addEventListener('keydown', function (e) {
+                // Space or Enter to toggle start/pause
+                if (e.key === ' ' || e.key === 'Space') {
+                    e.preventDefault();
+                    toggleStartPause();
+                }
+                // 'r' or 'R' for reset
+                if (e.key === 'r' || e.key === 'R') {
+                    e.preventDefault();
+                    resetToSelected();
+                }
+            });
+
+            /* ============================================
+               Initialisation
+               ============================================ */
+            // Default: 60s selected (already marked active in HTML)
+            state.selectedDuration = 60;
+            state.remainingSeconds = 60;
+            updateDisplay();
+
+        })();
+    </script>
+
+</body>
+</html>
