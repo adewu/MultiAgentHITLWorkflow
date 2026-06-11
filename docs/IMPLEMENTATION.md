@@ -30,12 +30,12 @@
 ### 1.3 初始目录结构
 
 ```
-LangGraph-demo/
+MultiAgentHITLWorkflow/
 ├── src/
 │   ├── agents/         # Agent 基类 + 四个专业 Agent
 │   ├── workflow/       # LangGraph 图定义
 │   ├── quality/        # 五层质量门禁
-│   ├── router/         # 成本感知模型路由
+│   ├── router/         # 主从双驱模型路由 + 成本兜底
 │   └── review/         # HITL 审核服务
 ├── tests/              # 端到端测试
 └── docs/               # 设计文档
@@ -82,8 +82,13 @@ LangGraph 导出的 Mermaid 图含 HTML 标签导致前端解析失败。解决�
 ```python
 # src/config.py
 class Settings(BaseSettings):
+    openai_api_key: str = ""
+    openai_api_base: str = "https://api.openai.com/v1"
+    master_model_name: str = "gpt-4o"
     deepseek_api_key: str = ""
-    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_api_base: str = "https://api.deepseek.com/v1"
+    worker_model_name: str = "deepseek-coder"
+    codex_cli_path: str = "/usr/local/bin/codex"
     default_model: str = "deepseek-chat"
     confidence_threshold: float = 0.7
     max_retries: int = 3
@@ -92,26 +97,44 @@ class Settings(BaseSettings):
 
 通过 `.env` 文件或环境变量自动加载，支持多环境切换。
 
-### 3.2 DeepSeek API 集成
+### 3.2 Master-Worker 模型路由
 
 ```python
 # src/router/model_router.py
-if config.provider == "deepseek":
-    from langchain_openai import ChatOpenAI
-    return ChatOpenAI(
-        model=config.model_name,
-        openai_api_key=settings.deepseek_api_key,
-        openai_api_base=settings.deepseek_base_url,
-    )
+class ModelRouter:
+    def __init__(self, budget_usd: float = 0.0):
+        self.master_llm = self._create_master_llm()
+        self.worker_llm = self._create_worker_llm()
+
+    def get_model_by_agent(self, agent_name: str) -> BaseChatModel:
+        if agent_name.lower() in {"productagent", "revieweragent"}:
+            return self.master_llm
+        if agent_name.lower() in {"coderagent", "testeragent"}:
+            return self.worker_llm
+        return self.get_llm(RiskLevel.MEDIUM)
 ```
 
-DeepSeek 使用 OpenAI 兼容 API 格式，通过 `langchain_openai.ChatOpenAI` 对接。
+ProductAgent 与 ReviewerAgent 使用 OpenAI/Codex Master 模型；CoderAgent 与 TesterAgent 使用 DeepSeek Worker 模型。DeepSeek 通过 OpenAI 兼容 API 格式接入 `langchain_openai.ChatOpenAI`。旧的风险等级成本路由仍保留为兜底路径，并在预算不足时降级到低成本 tier。
 
-### 3.3 Demo 模式
+### 3.3 ReviewerAgent + Codex CLI 审核
 
-无 API Key 时自动启用 `_DemoLLM`，返回上下文感知的模拟响应，确保工作流可完整测试。
+```python
+# src/agents/reviewer.py
+system_prompt = f"""
+Mandatory Codex CLI audit workflow:
+- 优先利用 run_command 调用本地 codex 命令行工具进行静态扫描。
+- 命令格式通常为：`{settings.codex_cli_path} review --path {{file_path}}`。
+- 结合 Codex CLI 输出和自身架构思维给出最终 Review 报告。
+"""
+```
 
-### 3.4 工程化文件
+当上下文提供 `file_path`、`file_paths` 或 `changed_files` 时，ReviewerAgent 会在 prompt 中生成必须执行的 Codex CLI 静态扫描命令，并要求最终报告合并 CLI 输出、安全漏洞、逻辑漏洞与架构审查结论。
+
+### 3.4 Demo 模式
+
+无 API Key 时自动启用 `_DemoLLM`，返回上下文感知的模拟响应，确保工作流可完整测试。若只缺少 Master 或 Worker 其中一侧的 Key，对应角色单独降级到 Demo LLM。
+
+### 3.5 工程化文件
 
 | 文件 | 用途 |
 |------|------|
@@ -240,7 +263,7 @@ class BaseAgent:
 
 ## 阶段六：验证结果
 
-### 6.1 DeepSeek API 正式流程验证
+### 6.1 Master-Worker 正式流程验证
 
 提交"健身组间休息计时器"任务，三重 HITL 全链路走通：
 - ✅ HITL 1 (任务指派审核) → 通过
@@ -278,8 +301,9 @@ CoderAgent 在实际执行中**主动使用了工具**：
 | Agent 记忆 | ✅ | 项目级知识积累 |
 | 工具调用 | ✅ | 文件/命令/搜索/网络 7 种工具 |
 | MCP 集成 | ✅ | 可接入外部 MCP 服务器 |
-| DeepSeek API | ✅ | 主力 LLM，支持 fallback |
+| Master-Worker 模型路由 | ✅ | Product/Reviewer 走 OpenAI/Codex，Coder/Tester 走 DeepSeek |
+| Codex CLI 审核联动 | ✅ | ReviewerAgent 通过 run_command 调用本地 Codex CLI 静态扫描 |
 | Demo 模式 | ✅ | 无 Key 可测试全流程 |
-| 成本控制 | ✅ | 三级模型 + 预算管理 |
+| 成本控制 | ✅ | 保留三级模型 + 预算管理作为兜底 |
 | 质量门禁 | ✅ | 五层自动检查 |
 | Docker 部署 | ✅ | 一键容器化 |

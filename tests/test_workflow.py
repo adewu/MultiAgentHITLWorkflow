@@ -83,7 +83,7 @@ def test_workflow_multi_hitl():
         with patch("src.workflow.graph.ModelRouter") as MockRouter:
             mock_router_instance = MagicMock()
             mock_router_instance.spent = 0.0
-            mock_router_instance.get_llm.return_value = mock_llm
+            mock_router_instance.get_model_by_agent.return_value = mock_llm
             mock_router_instance.select_tier.return_value = "tier_1_fast"
             mock_router_instance.record_usage.return_value = 0.001
             MockRouter.return_value = mock_router_instance
@@ -144,7 +144,7 @@ def test_workflow_critical_all_checkpoints():
         with patch("src.workflow.graph.ModelRouter") as MockRouter:
             mock_router_instance = MagicMock()
             mock_router_instance.spent = 0.0
-            mock_router_instance.get_llm.return_value = mock_llm
+            mock_router_instance.get_model_by_agent.return_value = mock_llm
             mock_router_instance.select_tier.return_value = "tier_2_standard"
             mock_router_instance.record_usage.return_value = 0.01
             MockRouter.return_value = mock_router_instance

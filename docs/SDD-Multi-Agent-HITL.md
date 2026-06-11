@@ -18,7 +18,8 @@
 - **透明可控**：每个 Agent 执行步骤和审核节点均可追踪
 - **分阶段审核**：不是"做完再审"，而是在关键交接点提前审核
 - **可回退**：任何审核节点都支持拒绝→重试→升级的回退链
-- **成本可控**：基于风险等级动态选择模型，预算耗尽自动降级
+- **职责匹配**：按 Agent 角色选择 Master / Worker 模型，架构与审计任务优先高能力模型，编码与测试任务优先高性价比模型
+- **成本可控**：保留风险等级成本路由作为兜底，预算耗尽自动降级
 
 ---
 
@@ -30,7 +31,7 @@
 |------|---------|------|
 | 工作流引擎 | LangGraph (StateGraph + Checkpointer) | 有向图状态机、HITL 中断/恢复 |
 | Agent 框架 | LangChain Core + 自研 Agent 基类 | Agent 执行、工具调用 |
-| 模型层 | DeepSeek (primary) / OpenAI / Anthropic | LLM 推理 |
+| 模型层 | OpenAI/Codex Master + DeepSeek Worker | 按 Agent 角色分配 LLM 推理 |
 | 审核服务 | FastAPI + WebSocket | 实时审核面板 |
 | 持久化 | SQLite (开发) / PostgreSQL (生产) | Checkpoint 存储 |
 | 可观测性 | LangSmith / OpenTelemetry | 全链路追踪 |
@@ -187,12 +188,12 @@ class ReviewDecision(BaseModel):
 
 ### 5.1 Agent Registry
 
-| Agent | 职责 | 默认模型 | 风险等级 |
-|-------|------|---------|---------|
-| ProductAgent | 需求理解、Spec 生成、任务分配 | claude-sonnet | medium |
-| CoderAgent | 开发计划制定、代码实现 | claude-sonnet | high |
-| ReviewerAgent | 代码审查、质量评估 | gpt-4o | medium |
-| TesterAgent | 测试用例生成 | gpt-4o-mini | medium |
+| Agent | 职责 | 模型通道 | 默认模型 | 风险等级 |
+|-------|------|----------|---------|---------|
+| ProductAgent | 需求理解、Spec 生成、任务分配 | Master | `gpt-4o` | medium |
+| CoderAgent | 开发计划制定、代码实现 | Worker | `deepseek-coder` | high |
+| ReviewerAgent | 代码审查、质量评估、Codex CLI 静态扫描联动 | Master | `gpt-4o` | medium |
+| TesterAgent | 测试用例生成 | Worker | `deepseek-coder` | medium |
 
 ### 5.2 Agent 基类设计
 
@@ -201,19 +202,53 @@ class ReviewDecision(BaseModel):
 - 启发式置信度评估 (`assess_confidence`)
 - 自动 token 统计和成本记录
 
-### 5.3 成本感知模型路由
+### 5.3 主从双驱模型路由
 
 ```
-风险等级 → 模型选择：
-  low      → gpt-4o-mini (tier_1, $0.15/1M input)
-  medium   → claude-sonnet (tier_2, $3/1M input)
-  high     → claude-sonnet (tier_2)
-  critical → claude-opus (tier_3, $15/1M input)
+Agent 角色 → 模型通道：
+  ProductAgent  → master_llm (OpenAI/Codex)
+  ReviewerAgent → master_llm (OpenAI/Codex)
+  CoderAgent    → worker_llm (DeepSeek)
+  TesterAgent   → worker_llm (DeepSeek)
+```
+
+配置项：
+
+```env
+OPENAI_API_KEY=sk-your-openai-key
+OPENAI_API_BASE=https://api.openai.com/v1
+MASTER_MODEL_NAME=gpt-4o
+
+DEEPSEEK_API_KEY=sk-your-deepseek-key
+DEEPSEEK_API_BASE=https://api.deepseek.com/v1
+WORKER_MODEL_NAME=deepseek-coder
+
+CODEX_CLI_PATH=/usr/local/bin/codex
+```
+
+`ModelRouter.get_model_by_agent(agent_name)` 是主入口。未知 Agent 或旧接口调用仍可走风险等级成本路由：
+
+```
+风险等级 → 兜底模型：
+  low      → tier_1_fast (FAST_MODEL)
+  medium   → tier_2_standard (DEFAULT_MODEL)
+  high     → tier_2_standard (DEFAULT_MODEL)
+  critical → tier_3_advanced (PLANNING_MODEL)
 
 预算降级：
   remaining < $1.0 → 降级到 tier_1
   remaining < $0.3 → 强制 tier_1
 ```
+
+### 5.4 ReviewerAgent 与 Codex CLI 联动
+
+ReviewerAgent 拥有 `run_command` 工具。审查 CoderAgent 产出时，如果上下文包含具体文件路径，系统提示词会要求它优先执行：
+
+```bash
+${CODEX_CLI_PATH} review --path ${file_path}
+```
+
+最终 Review 报告必须合并 Codex CLI 静态扫描结果与 ReviewerAgent 自身对安全漏洞、逻辑漏洞、架构一致性和可维护性的判断。
 
 ---
 
@@ -322,12 +357,12 @@ python3 tests/test_workflow.py
 ## 10. 文件结构
 
 ```
-LangGraph-demo/
+MultiAgentHITLWorkflow/
 ├── docs/
 │   └── SDD-Multi-Agent-HITL.md     ← 本文档
 ├── src/
 │   ├── schemas.py                   # 数据模型定义
-│   ├── config.py                    # 系统配置与模型层级
+│   ├── config.py                    # 系统配置、Master/Worker 模型与本地 Codex CLI 路径
 │   ├── agents/
 │   │   ├── base.py                  # Agent 基类
 │   │   ├── registry.py              # Agent 注册表
@@ -343,7 +378,7 @@ LangGraph-demo/
 │   ├── review/
 │   │   └── server.py                # FastAPI 审核服务 + Web UI
 │   └── router/
-│       └── model_router.py          # 成本感知模型路由
+│       └── model_router.py          # 主从双驱模型路由 + 成本降级兜底
 ├── tests/
 │   └── test_workflow.py             # 端到端测试
 ├── demo_cli.py                      # 交互式 CLI
@@ -363,7 +398,9 @@ LangGraph-demo/
 - [x] 4 类专业 Agent
 - [x] 质量门禁 5 层检查
 - [x] CLI + Web 审核面板
-- [x] 成本感知模型路由
+- [x] 主从双驱模型路由
+- [x] 成本感知模型路由兜底
+- [x] ReviewerAgent 联动 Codex CLI 静态扫描
 - [x] 端到端测试覆盖
 
 ### Phase 2: 增强

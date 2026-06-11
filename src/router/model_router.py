@@ -1,8 +1,9 @@
-"""Cost-aware model router — selects model tier based on task risk and budget.
+"""Role-aware model router with cost-aware fallback.
 
 Supports:
-- DeepSeek (primary, via OpenAI-compatible endpoint)
-- OpenAI (fallback)
+- OpenAI/Codex as the master model for product and review agents
+- DeepSeek as the worker model for coding and testing agents
+- Cost-tier fallback for legacy/risk-based routing
 - Anthropic (optional)
 - Demo mode (no API keys — simulated LLM for workflow testing)
 """
@@ -10,7 +11,7 @@ Supports:
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Final
 
 from langchain_core.language_models import BaseChatModel
 
@@ -19,9 +20,12 @@ from src.schemas import RiskLevel
 
 logger = logging.getLogger(__name__)
 
+MASTER_AGENT_NAMES: Final[frozenset[str]] = frozenset({"product", "productagent", "reviewer", "revieweragent"})
+WORKER_AGENT_NAMES: Final[frozenset[str]] = frozenset({"coder", "coderagent", "tester", "testeragent"})
+
 
 class ModelRouter:
-    """Selects and instantiates the appropriate LLM based on risk and budget.
+    """Selects and instantiates LLMs by agent role, with risk-budget fallback.
 
     Falls back to DemoLLM if no API keys are configured.
     """
@@ -30,6 +34,8 @@ class ModelRouter:
         self.budget = budget_usd or settings.task_budget_usd
         self.spent = 0.0
         self.demo_mode = settings.is_demo_mode
+        self.master_llm = self._create_master_llm()
+        self.worker_llm = self._create_worker_llm()
 
         if self.demo_mode:
             logger.warning("No API keys configured — running in DEMO mode with simulated LLM")
@@ -51,7 +57,7 @@ class ModelRouter:
         return preferred
 
     def get_llm(self, risk_level: RiskLevel) -> BaseChatModel:
-        """Get an LLM instance for the given risk level."""
+        """Get a legacy cost-tier LLM instance for the given risk level."""
         if self.demo_mode:
             return _get_demo_llm()
 
@@ -59,6 +65,28 @@ class ModelRouter:
         config = MODEL_TIERS[tier]
         logger.debug(f"Selected {config.provider}/{config.model_name} (tier={tier})")
         return self._create_llm(config)
+
+    def get_model_by_agent(self, agent_name: str) -> BaseChatModel:
+        """Return the master or worker LLM for a given agent role.
+
+        Product and Reviewer agents use the master model. Coder and Tester agents
+        use the worker model. Unknown agent names fall back to the legacy
+        cost-aware standard tier so older integrations remain operational.
+        """
+        normalized = agent_name.replace("_", "").replace("-", "").strip().lower()
+
+        if normalized in MASTER_AGENT_NAMES:
+            logger.debug("Selected master model for agent=%s", agent_name)
+            return self.master_llm
+        if normalized in WORKER_AGENT_NAMES:
+            logger.debug("Selected worker model for agent=%s", agent_name)
+            return self.worker_llm
+
+        logger.warning(
+            "Unknown agent_name=%s; falling back to cost-aware medium-risk routing",
+            agent_name,
+        )
+        return self.get_llm(RiskLevel.MEDIUM)
 
     def record_usage(self, input_tokens: int, output_tokens: int, tier: str) -> float:
         """Record token usage and update spent budget. Returns cost of this call."""
@@ -73,23 +101,33 @@ class ModelRouter:
     def _create_llm(self, config: ModelConfig) -> BaseChatModel:
         """Instantiate the appropriate LLM client."""
         if config.provider == "deepseek":
+            if not settings.has_deepseek_key:
+                logger.warning("DeepSeek key missing for cost-tier route; using DemoLLM")
+                return _get_demo_llm()
+
             from langchain_openai import ChatOpenAI
 
             return ChatOpenAI(
                 model=config.model_name,
                 temperature=config.temperature,
                 max_tokens=config.max_tokens,
-                openai_api_key=settings.deepseek_api_key,
-                openai_api_base=config.base_url or settings.deepseek_base_url,
+                api_key=settings.deepseek_api_key,
+                base_url=config.base_url or settings.deepseek_api_base,
             )
 
         elif config.provider == "openai":
+            if not settings.has_openai_key:
+                logger.warning("OpenAI key missing for cost-tier route; using DemoLLM")
+                return _get_demo_llm()
+
             from langchain_openai import ChatOpenAI
 
             return ChatOpenAI(
                 model=config.model_name,
                 temperature=config.temperature,
                 max_tokens=config.max_tokens,
+                api_key=settings.openai_api_key,
+                base_url=settings.openai_api_base,
             )
 
         elif config.provider == "anthropic":
@@ -103,6 +141,38 @@ class ModelRouter:
 
         else:
             raise ValueError(f"Unknown provider: {config.provider}")
+
+    def _create_master_llm(self) -> BaseChatModel:
+        """Create the OpenAI/Codex-backed master LLM."""
+        if not settings.has_openai_key:
+            logger.warning("OPENAI_API_KEY is not configured; master agents will use DemoLLM")
+            return _get_demo_llm()
+
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(
+            model=settings.master_model_name,
+            temperature=0.2,
+            max_tokens=8192,
+            api_key=settings.openai_api_key,
+            base_url=settings.openai_api_base,
+        )
+
+    def _create_worker_llm(self) -> BaseChatModel:
+        """Create the DeepSeek-backed worker LLM."""
+        if not settings.has_deepseek_key:
+            logger.warning("DEEPSEEK_API_KEY is not configured; worker agents will use DemoLLM")
+            return _get_demo_llm()
+
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(
+            model=settings.worker_model_name,
+            temperature=0.3,
+            max_tokens=8192,
+            api_key=settings.deepseek_api_key,
+            base_url=settings.deepseek_api_base,
+        )
 
     def get_status(self) -> Dict[str, Any]:
         return {

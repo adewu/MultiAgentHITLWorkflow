@@ -54,7 +54,7 @@ async def product_analyze(state: WorkflowState) -> WorkflowState:
     router = ModelRouter(budget_usd=settings.task_budget_usd)
     router.spent = state.get("total_cost_usd", 0.0)
 
-    llm = router.get_llm(RiskLevel(task.risk_level))
+    llm = router.get_model_by_agent("ProductAgent")
 
     # Load skills for ProductAgent
     tools = get_skills_for_agent("ProductAgent") if workspace_path else []
@@ -179,7 +179,7 @@ async def plan_generation(state: WorkflowState) -> WorkflowState:
     router = ModelRouter(budget_usd=settings.task_budget_usd)
     router.spent = state.get("total_cost_usd", 0.0)
 
-    llm = router.get_llm(RiskLevel(task.risk_level))
+    llm = router.get_model_by_agent("CoderAgent")
     tools = get_skills_for_agent("CoderAgent") if workspace_path else []
     agent = CoderAgent(llm=llm, tools=tools)
 
@@ -296,7 +296,7 @@ async def code_execution(state: WorkflowState) -> WorkflowState:
     router = ModelRouter(budget_usd=settings.task_budget_usd)
     router.spent = state.get("total_cost_usd", 0.0)
 
-    llm = router.get_llm(RiskLevel(task.risk_level))
+    llm = router.get_model_by_agent("CoderAgent")
     tools = get_skills_for_agent("CoderAgent") if workspace_path else []
     agent = CoderAgent(llm=llm, tools=tools)
 

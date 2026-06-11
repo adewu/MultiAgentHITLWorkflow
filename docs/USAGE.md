@@ -10,12 +10,14 @@
 
 - Python 3.9+
 - pip / make
-- DeepSeek API Key（可选，无 Key 使用 Demo 模式）
+- OpenAI API Key（Master 模型，可选）
+- DeepSeek API Key（Worker 模型，可选）
+- Codex CLI（ReviewerAgent 静态扫描，可选；未安装时 ReviewerAgent 会在报告中说明工具不可用）
 
 ### 安装步骤
 
 ```bash
-cd /Users/ethan.wu/Documents/LangGraph-demo
+cd /Users/ethan.wu/Documents/MultiAgentHITLWorkflow
 
 # 创建虚拟环境（如尚未创建）
 python3 -m venv .venv
@@ -31,19 +33,29 @@ make install
 
 ```bash
 cp .env.example .env
-# 编辑 .env，填入你的 DeepSeek API Key
+# 编辑 .env，填入你的 OpenAI / DeepSeek API Key
 ```
 
 `.env` 关键配置项：
 
 ```env
-# 必须 — LLM API Key（至少配一个）
-DEEPSEEK_API_KEY=sk-your-key-here
-DEEPSEEK_BASE_URL=https://api.deepseek.com
+# Master 模型：ProductAgent / ReviewerAgent
+OPENAI_API_KEY=sk-your-openai-key
+OPENAI_API_BASE=https://api.openai.com/v1
+MASTER_MODEL_NAME=gpt-4o
 
-# 可选 — 模型覆盖
+# Worker 模型：CoderAgent / TesterAgent
+DEEPSEEK_API_KEY=sk-your-deepseek-key
+DEEPSEEK_API_BASE=https://api.deepseek.com/v1
+WORKER_MODEL_NAME=deepseek-coder
+
+# ReviewerAgent 调用本地 Codex CLI 静态扫描
+CODEX_CLI_PATH=/usr/local/bin/codex
+
+# 可选 — 旧成本分层兜底模型
 DEFAULT_MODEL=deepseek-chat
 PLANNING_MODEL=deepseek-reasoner
+FAST_MODEL=deepseek-chat
 
 # 可选 — 工作流参数
 CONFIDENCE_THRESHOLD=0.7
@@ -160,6 +172,14 @@ Workspace Path: /Users/ethan.wu/projects/gym-timer
 
 Agent 在执行过程中会自主决定是否需要使用工具。
 
+ReviewerAgent 在有具体 `file_path` / `changed_files` 上下文时，会优先通过 `run_command` 调用本地 Codex CLI：
+
+```bash
+${CODEX_CLI_PATH} review --path /path/to/file
+```
+
+最终 Review 报告会结合 Codex CLI 输出和 ReviewerAgent 自身的架构、安全、逻辑审查判断。
+
 ### 4.3 MCP 外部工具集成
 
 在你的项目 workspace 目录下创建 `.mcp.json`：
@@ -216,34 +236,43 @@ curl -X POST http://localhost:8000/api/reviews/decide \
 
 ## 5. 模型配置
 
-### 默认模型层级
+### 主从双驱路由
 
-| 任务风险 | 使用模型 | 说明 |
+`ModelRouter.get_model_by_agent()` 优先按 Agent 角色分配模型：
+
+| Agent | 模型通道 | 默认模型 | 配置项 |
+|-------|----------|----------|--------|
+| ProductAgent | Master | `gpt-4o` | `OPENAI_API_KEY`, `OPENAI_API_BASE`, `MASTER_MODEL_NAME` |
+| ReviewerAgent | Master | `gpt-4o` | `OPENAI_API_KEY`, `OPENAI_API_BASE`, `MASTER_MODEL_NAME` |
+| CoderAgent | Worker | `deepseek-coder` | `DEEPSEEK_API_KEY`, `DEEPSEEK_API_BASE`, `WORKER_MODEL_NAME` |
+| TesterAgent | Worker | `deepseek-coder` | `DEEPSEEK_API_KEY`, `DEEPSEEK_API_BASE`, `WORKER_MODEL_NAME` |
+
+### 成本分层兜底
+
+旧的 `get_llm(risk_level)` 成本感知路由仍保留，用于未知 Agent 或兼容旧调用：
+
+| 任务风险 | 兜底模型 | 说明 |
 |---------|---------|------|
-| low | deepseek-chat | 快速、低成本 |
-| medium | deepseek-chat | 标准推理 |
-| high | deepseek-chat | 标准推理 |
-| critical | deepseek-reasoner | 深度推理 |
+| low | `FAST_MODEL` (`deepseek-chat`) | 快速、低成本 |
+| medium | `DEFAULT_MODEL` (`deepseek-chat`) | 标准推理 |
+| high | `DEFAULT_MODEL` (`deepseek-chat`) | 标准推理 |
+| critical | `PLANNING_MODEL` (`deepseek-reasoner`) | 深度推理 |
 
-### 自定义模型
+当剩余预算过低时，兜底路由会降级到 `tier_1_fast`。
+
+### 自定义模型与 CLI 路径
 
 通过 `.env` 覆盖：
 
 ```env
-DEFAULT_MODEL=deepseek-chat         # medium/high 风险使用
-PLANNING_MODEL=deepseek-reasoner    # critical 风险使用
-FAST_MODEL=deepseek-chat            # low 风险使用
+MASTER_MODEL_NAME=gpt-4o
+WORKER_MODEL_NAME=deepseek-coder
+OPENAI_API_BASE=https://api.openai.com/v1
+DEEPSEEK_API_BASE=https://api.deepseek.com/v1
+CODEX_CLI_PATH=/usr/local/bin/codex
 ```
 
-### 备选 LLM 提供商
-
-```env
-# OpenAI
-OPENAI_API_KEY=sk-xxx
-
-# Anthropic
-ANTHROPIC_API_KEY=sk-ant-xxx
-```
+`DEEPSEEK_BASE_URL` 作为旧变量名仍兼容，但推荐使用 `DEEPSEEK_API_BASE`。
 
 ---
 
@@ -289,19 +318,34 @@ rm -f data/workflow.sqlite
 make serve
 ```
 
-### API Key 错误
+### API Key / Base URL 错误
 
-检查 `.env` 文件中的 `DEEPSEEK_API_KEY` 是否正确，以及 `DEEPSEEK_BASE_URL` 是否为 `https://api.deepseek.com`。
+检查 `.env` 文件中的 `OPENAI_API_KEY`、`DEEPSEEK_API_KEY` 是否正确，以及：
+
+- `OPENAI_API_BASE=https://api.openai.com/v1`
+- `DEEPSEEK_API_BASE=https://api.deepseek.com/v1`
 
 验证连通性：
 
 ```bash
 .venv/bin/python -c "
 from src.config import settings
-print(f'Has key: {settings.has_deepseek_key}')
+print(f'Has OpenAI key: {settings.has_openai_key}')
+print(f'Has DeepSeek key: {settings.has_deepseek_key}')
 print(f'Demo mode: {settings.is_demo_mode}')
 "
 ```
+
+### Codex CLI 扫描失败
+
+ReviewerAgent 会从 `CODEX_CLI_PATH` 读取本地 Codex CLI 路径。确认路径存在：
+
+```bash
+which codex
+codex --help
+```
+
+如果你的安装路径不是 `/usr/local/bin/codex`，请在 `.env` 中覆盖 `CODEX_CLI_PATH`。
 
 ### Agent 工具调用失败
 

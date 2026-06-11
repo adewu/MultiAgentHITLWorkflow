@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from dotenv import load_dotenv
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
 
 load_dotenv()
@@ -63,13 +63,26 @@ class Settings(BaseSettings):
     env: Environment = Environment.DEVELOPMENT
     debug: bool = False
 
-    # --- LLM API Keys ---
-    deepseek_api_key: str = ""
-    deepseek_base_url: str = "https://api.deepseek.com"
+    # --- Master LLM (OpenAI / Codex) ---
     openai_api_key: str = ""
+    openai_api_base: str = "https://api.openai.com/v1"
+    master_model_name: str = "gpt-4o"
+
+    # --- Worker LLM (DeepSeek) ---
+    deepseek_api_key: str = ""
+    deepseek_api_base: str = Field(
+        default="https://api.deepseek.com/v1",
+        validation_alias=AliasChoices("DEEPSEEK_API_BASE", "DEEPSEEK_BASE_URL"),
+    )
+    worker_model_name: str = "deepseek-coder"
+
+    # --- Local Tooling ---
+    codex_cli_path: str = "/usr/local/bin/codex"
+
+    # --- Optional Providers ---
     anthropic_api_key: str = ""
 
-    # --- Model Selection ---
+    # --- Legacy Model Selection (kept for cost-tier fallback compatibility) ---
     default_model: str = "deepseek-chat"
     planning_model: str = "deepseek-reasoner"
     fast_model: str = "deepseek-chat"
@@ -125,6 +138,11 @@ class Settings(BaseSettings):
     def is_demo_mode(self) -> bool:
         return not self.has_any_api_key
 
+    @property
+    def deepseek_base_url(self) -> str:
+        """Backward-compatible alias for older code/docs."""
+        return self.deepseek_api_base
+
 
 # Singleton instance
 settings = Settings()
@@ -141,7 +159,7 @@ MODEL_TIERS: Dict[str, ModelConfig] = {
         cost_per_1k_input=0.00014,
         cost_per_1k_output=0.00028,
         temperature=0.2,
-        base_url=settings.deepseek_base_url,
+        base_url=settings.deepseek_api_base,
     ),
     "tier_2_standard": ModelConfig(
         provider="deepseek",
@@ -149,7 +167,7 @@ MODEL_TIERS: Dict[str, ModelConfig] = {
         cost_per_1k_input=0.00014,
         cost_per_1k_output=0.00028,
         temperature=0.3,
-        base_url=settings.deepseek_base_url,
+        base_url=settings.deepseek_api_base,
     ),
     "tier_3_advanced": ModelConfig(
         provider="deepseek",
@@ -158,7 +176,7 @@ MODEL_TIERS: Dict[str, ModelConfig] = {
         cost_per_1k_output=0.0022,
         temperature=0.2,
         max_tokens=8192,
-        base_url=settings.deepseek_base_url,
+        base_url=settings.deepseek_api_base,
     ),
 }
 

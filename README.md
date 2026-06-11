@@ -17,7 +17,7 @@
 | **MCP 集成** | 通过 MCP 协议接入外部工具服务器 |
 | **多 Agent 协作** | Product → Coder → Reviewer → Tester |
 | **三重 HITL 审核** | 任务指派、开发计划、最终产出三个人工检查点 |
-| **成本感知路由** | 根据风险自动选模型，预算耗尽自动降级 |
+| **主从双驱模型路由** | Product/Reviewer 使用 Master 模型，Coder/Tester 使用 Worker 模型，保留预算降级兜底 |
 | **质量门禁** | 格式/完整性/安全性/一致性/风险五层自动检查 |
 | **Web 控制台** | 项目管理 + 实时可视化 + 在线审核 |
 | **Demo 模式** | 无 API Key 时自动模拟，可体验全流程 |
@@ -48,7 +48,8 @@
                              │
 ┌────────────────────────────▼───────────────────────────────────┐
 │  Model Router   │  Skills (7 tools)  │  MCP Client  │  Memory   │
-│  (DeepSeek)     │  read/write/exec   │  外部服务器  │  (SQLite) │
+│  Master/Worker  │  read/write/exec   │  外部服务器  │  (SQLite) │
+│  OpenAI+DeepSeek│  Codex CLI review  │              │           │
 └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -59,19 +60,19 @@
 ### 1. 环境准备
 
 ```bash
-cd /Users/ethan.wu/Documents/LangGraph-demo
+cd /Users/ethan.wu/Documents/MultiAgentHITLWorkflow
 python3 -m venv .venv && source .venv/bin/activate
 make install
 ```
 
-### 2. 配置 DeepSeek API
+### 2. 配置 Master / Worker 模型
 
 ```bash
 cp .env.example .env
-# 编辑 .env，填入 DEEPSEEK_API_KEY
+# 编辑 .env，填入 OPENAI_API_KEY 与 DEEPSEEK_API_KEY
 ```
 
-> 不配置 Key 则自动进入 Demo 模式。
+ProductAgent / ReviewerAgent 使用 OpenAI/Codex Master 模型；CoderAgent / TesterAgent 使用 DeepSeek Worker 模型。任一侧未配置 Key 时，对应角色会降级到 Demo LLM；全部未配置时自动进入 Demo 模式。
 
 ### 3. 启动
 
@@ -87,12 +88,23 @@ make serve
 
 | Agent | 角色 | 工具 |
 |-------|------|------|
-| **ProductAgent** | 需求分析 + 任务分配 | read_file, list_directory, search_in_files, fetch_url |
+| **ProductAgent** | 需求分析 + 任务分配，使用 Master 模型 | read_file, list_directory, search_in_files, fetch_url |
 | **CoderAgent** | 计划 + 编码 | read_file, **write_file**, list_directory, search_in_files, **run_command**, run_python, fetch_url |
-| **ReviewerAgent** | 代码审查 | read_file, list_directory, search_in_files, run_command |
+| **ReviewerAgent** | 代码审查，使用 Master 模型并优先调用 Codex CLI 静态扫描 | read_file, list_directory, search_in_files, run_command |
 | **TesterAgent** | 测试生成 | read_file, write_file, list_directory, run_command, run_python |
 
 配置 Workspace Path 后，Agent 可**直接操作你的项目文件**。
+
+### 模型路由
+
+| Agent | 模型通道 | 默认模型 |
+|-------|----------|----------|
+| ProductAgent | Master (OpenAI/Codex) | `gpt-4o` |
+| ReviewerAgent | Master (OpenAI/Codex) | `gpt-4o` |
+| CoderAgent | Worker (DeepSeek) | `deepseek-coder` |
+| TesterAgent | Worker (DeepSeek) | `deepseek-coder` |
+
+旧的风险等级成本路由仍保留为兜底路径，用于未知 Agent 或旧接口调用。
 
 ---
 
@@ -109,7 +121,7 @@ make serve
 ## 项目结构
 
 ```
-LangGraph-demo/
+MultiAgentHITLWorkflow/
 ├── pyproject.toml              # 项目元数据
 ├── Makefile                    # 开发命令集 (make serve/test/lint)
 ├── requirements.txt            # 依赖锁定
@@ -150,7 +162,7 @@ LangGraph-demo/
 │   │   └── server.py           # FastAPI Web 控制台
 │   │
 │   └── router/
-│       └── model_router.py     # 成本感知模型路由
+│       └── model_router.py     # 主从双驱模型路由 + 成本降级兜底
 │
 ├── tests/                      # 端到端测试
 ├── docs/                       # 文档
